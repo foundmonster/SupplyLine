@@ -1,0 +1,6 @@
+package-as: SupplyLine
+
+ignore:
+  - .github
+  - .gitignore
+  - .pkgmeta
