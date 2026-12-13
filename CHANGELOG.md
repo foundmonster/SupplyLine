@@ -1,5 +1,10 @@
 # Supply Line changelog
 
+## 0.5.2
+
+- Resize the window by dragging its bottom-right corner. The size is remembered.
+- Reorder your list by dragging a row up or down. New items go to the bottom. The order is only for you; it isn't shared.
+
 ## 0.5.1
 
 - Shift-click an item in the auction house, a profession window, your bags or chat to put it in the add box, whenever the Supply Line window is open and you aren't typing in chat (before, the box had to have focus).

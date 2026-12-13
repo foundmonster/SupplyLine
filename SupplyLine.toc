@@ -2,7 +2,7 @@
 ## Title: Supply Line
 ## Notes: Watch for materials you (or your guildmates) need. Get an alert when you loot one, see who wants it on its tooltip, and share your list with the guild. /supply
 ## Author: Cory
-## Version: 0.5.1
+## Version: 0.5.2
 ## X-Curse-Project-ID: 1863264
 ## IconTexture: Interface\Icons\INV_Misc_Bag_10
 ## AddonCompartmentFunc: SupplyLine_OnAddonCompartmentClick

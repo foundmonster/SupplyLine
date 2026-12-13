@@ -225,6 +225,10 @@ local function MakeMineRow(parent)
         if IsShiftKeyDown() and self.id then LinkToChat(self.id) end
     end)
     ItemTip(row, function(self) return self.id end)
+    -- Drag a row up or down to reorder the list.
+    row:RegisterForDrag("LeftButton")
+    row:SetScript("OnDragStart", function(self) ns.StartRowDrag(self) end)
+    row:SetScript("OnDragStop", function() ns.EndRowDrag() end)
     return row
 end
 
@@ -267,9 +271,26 @@ end
 
 local function PlainName(id) return (ns.ItemInfo(id)) or ("~" .. id) end
 
+-- My list in the order I dragged it into. Items with no place yet (older saves) go
+-- after the rest, by name; then every item is renumbered 1..n.
+local function OrderedMine(items)
+    local ids = {}
+    for id in pairs(items) do ids[#ids + 1] = id end
+    table.sort(ids, function(a, b)
+        local oa, ob = items[a].order or math.huge, items[b].order or math.huge
+        if oa ~= ob then return oa < ob end
+        local na, nb = PlainName(a), PlainName(b)
+        if na ~= nb then return na < nb end
+        return a < b
+    end)
+    for i, id in ipairs(ids) do items[id].order = i end
+    return ids
+end
+
 local function UpdateMine()
     local items = ns.Mine()
-    local ids = SortedIds(items, PlainName)
+    local ids = OrderedMine(items)
+    win.mineIds = ids
     local rows = Rows(win.mine, #ids)
     local shared = 0
     for i, id in ipairs(ids) do
@@ -350,8 +371,122 @@ function ns.Refresh()
 end
 
 ------------------------------------------------------------------------
+-- drag to reorder my list
+------------------------------------------------------------------------
+
+local drag   -- { id, from } while a row is being dragged
+
+-- Where the dragged row would land: before row n (n = #ids + 1 is the end).
+local function DropIndex()
+    local child = win.mine.child
+    local _, y = GetCursorPosition()
+    y = y / child:GetEffectiveScale()
+    local n = #(win.mineIds or {})
+    local i = math.floor((child:GetTop() - y) / ROW_H + 0.5) + 1
+    return math.max(1, math.min(n + 1, i))
+end
+
+local function DragUpdate()
+    if not drag then return end
+    local sf = win.mine
+    -- the gold line shows where it will go
+    local i = DropIndex()
+    win.dropLine:ClearAllPoints()
+    win.dropLine:SetPoint("TOPLEFT", sf.child, "TOPLEFT", 0, -(i - 1) * ROW_H + 1)
+    win.dropLine:SetPoint("RIGHT", sf.child, "RIGHT", 0, 0)
+    win.dropLine:Show()
+    -- scroll when held near the top or bottom of the list
+    local _, y = GetCursorPosition()
+    y = y / sf:GetEffectiveScale()
+    local cur, max = sf:GetVerticalScroll(), sf:GetVerticalScrollRange()
+    if y > sf:GetTop() - 12 then sf:SetVerticalScroll(math.max(0, cur - 6))
+    elseif y < sf:GetBottom() + 12 then sf:SetVerticalScroll(math.min(max, cur + 6)) end
+    -- the item follows the cursor
+    local gx, gy = GetCursorPosition()
+    local s = UIParent:GetEffectiveScale()
+    win.ghost:ClearAllPoints()
+    win.ghost:SetPoint("LEFT", UIParent, "BOTTOMLEFT", gx / s + 12, gy / s)
+end
+
+function ns.StartRowDrag(row)
+    if not row.id or not win.mineIds then return end
+    GameTooltip:Hide()
+    if not win.ghost then
+        local g = CreateFrame("Frame", nil, UIParent, BACKDROP_TEMPLATE)
+        g:SetFrameStrata("TOOLTIP")
+        g:SetSize(220, 30)
+        if g.SetBackdrop then
+            g:SetBackdrop(BOX_BACKDROP)
+            g:SetBackdropColor(0.02, 0.02, 0.03, 0.9)
+            g:SetBackdropBorderColor(1, 0.82, 0, 1)
+        end
+        g.icon = g:CreateTexture(nil, "ARTWORK")
+        g.icon:SetSize(22, 22)
+        g.icon:SetPoint("LEFT", 5, 0)
+        g.text = Text(g, "GameFontHighlight")
+        g.text:SetPoint("LEFT", g.icon, "RIGHT", 6, 0)
+        g.text:SetPoint("RIGHT", -6, 0)
+        g:SetScript("OnUpdate", DragUpdate)
+        win.ghost = g
+        local line = win.mine.child:CreateTexture(nil, "OVERLAY")
+        line:SetHeight(2)
+        line:SetColorTexture(1, 0.82, 0, 1)
+        win.dropLine = line
+    end
+    local from
+    for i, id in ipairs(win.mineIds) do if id == row.id then from = i end end
+    if not from then return end
+    drag = { id = row.id, from = from }
+    win.ghost.icon:SetTexture(row.icon:GetTexture())
+    win.ghost.text:SetText(row.name:GetText())
+    row:SetAlpha(0.4)
+    win.ghost:Show()
+    DragUpdate()
+end
+
+function ns.EndRowDrag()
+    if not drag then return end
+    local d = drag
+    local to = DropIndex()
+    drag = nil
+    win.ghost:Hide()
+    win.dropLine:Hide()
+    for _, row in ipairs(win.mine.rows) do row:SetAlpha(1) end
+    local ids = {}
+    for i, id in ipairs(win.mineIds) do ids[i] = id end
+    table.remove(ids, d.from)
+    if to > d.from then to = to - 1 end
+    table.insert(ids, to, d.id)
+    ns.SetOrder(ids)
+end
+
+------------------------------------------------------------------------
 -- build
 ------------------------------------------------------------------------
+
+-- Sizes everything that depends on the window's size: two columns side by side,
+-- lists filling the height. Runs when the window is resized.
+local MIN_W, MIN_H, MAX_W, MAX_H = 660, 440, 1600, 1150
+local function Layout()
+    if not (win and win.mineBox) then return end
+    local w, h = win:GetSize()
+    local colW = math.floor((w - PAD * 3) / 2)
+    local R = PAD * 2 + colW
+    local boxH = h - 220
+    win.addBox:SetWidth(colW - 160)
+    for _, box in ipairs({ win.mineBox, win.guildBox, win.guildOff }) do box:SetSize(colW + 8, boxH) end
+    win.mine.child:SetWidth(colW - 24)
+    win.guild.child:SetWidth(colW - 24)
+    for _, fs in ipairs({ win.mineStatus, win.guildStatus, win.guildNote }) do fs:SetWidth(colW) end
+    for _, fs in ipairs({ win.mineEmpty, win.guildEmpty, win.offText }) do fs:SetWidth(colW - 40) end
+    win.shareBtn:SetWidth(colW + 8)
+    win.askBtn:SetWidth(colW + 8)
+    -- the right column moves with the width
+    win.guildLabel:SetPoint("TOPLEFT", win, "TOPLEFT", R, -34)
+    win.guildNote:SetPoint("TOPLEFT", win, "TOPLEFT", R, -52)
+    win.guildBox:SetPoint("TOPLEFT", win, "TOPLEFT", R - 4, -100)
+    win.guildOff:SetPoint("TOPLEFT", win, "TOPLEFT", R - 4, -100)
+end
 
 local function AddFromBox()
     local text = ns.addBox:GetText() or ""
@@ -369,6 +504,10 @@ end
 local function Build()
     win = Dialog("SupplyLineFrame", W, H, "Supply Line")
     local L, R = PAD, PAD * 2 + COL_W
+    local size = ns.db.window
+    if size and size.w and size.h then
+        win:SetSize(math.max(MIN_W, math.min(MAX_W, size.w)), math.max(MIN_H, math.min(MAX_H, size.h)))
+    end
 
     -- Settings: a gear in the top-left corner.
     local gear = CreateFrame("Button", nil, win)
@@ -422,6 +561,7 @@ local function Build()
     box:SetScript("OnEnterPressed", AddFromBox)
     box:SetScript("OnEscapePressed", function(self) self:SetText("") self:ClearFocus() end)
     ns.addBox = box
+    win.addBox = box
     local count = CreateFrame("EditBox", nil, win, "InputBoxTemplate")
     count:SetSize(38, 20)
     count:SetPoint("LEFT", box, "RIGHT", 10, 0)
@@ -439,6 +579,7 @@ local function Build()
     local mineBox = Box(win)
     mineBox:SetPoint("TOPLEFT", win, "TOPLEFT", L - 4, -100)
     mineBox:SetSize(COL_W + 8, 340)
+    win.mineBox = mineBox
     win.mine = List(mineBox, COL_W + 8, MakeMineRow)
     win.mineEmpty = Text(mineBox, "GameFontDisableSmall", "CENTER")
     win.mineEmpty:SetPoint("CENTER")
@@ -450,14 +591,14 @@ local function Build()
     colHead:SetText("total    share")
 
     win.shareBtn = BigButton(win, "Share my list now", COL_W + 8, function() ns.Share(true) end)
-    win.shareBtn:SetPoint("TOPLEFT", win, "TOPLEFT", L - 4, -448)
+    win.shareBtn:SetPoint("TOPLEFT", mineBox, "BOTTOMLEFT", 0, -8)
     if win.shareBtn.SetMotionScriptsWhileDisabled then win.shareBtn:SetMotionScriptsWhileDisabled(true) end
     Tip(win.shareBtn, function(t)
         t:AddLine("Share my list now")
         t:AddLine("Sends the ticked items to guildmates who have Supply Line and accept requests. It only reaches people online right now; with sharing on in Settings, it also goes out at login twice a day.", 1, 1, 1, true)
     end)
     win.mineStatus = Text(win, "GameFontHighlightSmall")
-    win.mineStatus:SetPoint("TOPLEFT", win, "TOPLEFT", L, -484)
+    win.mineStatus:SetPoint("TOPLEFT", win.shareBtn, "BOTTOMLEFT", 4, -6)
     win.mineStatus:SetWidth(COL_W)
     win.mineStatus:SetWordWrap(true)
 
@@ -465,15 +606,18 @@ local function Build()
     local guildLabel = Text(win, "GameFontNormal")
     guildLabel:SetPoint("TOPLEFT", win, "TOPLEFT", R, -34)
     guildLabel:SetText("Guild requests")
+    win.guildLabel = guildLabel
     local guildNote = Text(win, "GameFontDisableSmall")
     guildNote:SetPoint("TOPLEFT", win, "TOPLEFT", R, -52)
     guildNote:SetWidth(COL_W)
     guildNote:SetWordWrap(true)
     guildNote:SetText("What guildmates are looking for. Loot one and you get an alert; its tooltip says who wants it.")
+    win.guildNote = guildNote
 
     local guildBox = Box(win)
     guildBox:SetPoint("TOPLEFT", win, "TOPLEFT", R - 4, -100)
     guildBox:SetSize(COL_W + 8, 340)
+    win.guildBox = guildBox
     win.guild = List(guildBox, COL_W + 8, MakeGuildRow)
     win.guildEmpty = Text(guildBox, "GameFontDisableSmall", "CENTER")
     win.guildEmpty:SetPoint("CENTER")
@@ -489,6 +633,7 @@ local function Build()
     offText:SetPoint("CENTER", off, "CENTER", 0, 24)
     offText:SetWidth(COL_W - 40)
     offText:SetWordWrap(true)
+    win.offText = offText
     offText:SetText("Guildmates' requests are off.\n\nTurn them on to see what guildmates with Supply Line are looking for, get an alert when you loot it, and see who wants it on the item's tooltip.")
     local turnOn = Button(off, "Turn on", 120, function()
         ns.db.acceptRequests = true
@@ -499,22 +644,44 @@ local function Build()
     win.guildOff = off
 
     win.askBtn = BigButton(win, "Ask the guild for lists", COL_W + 8, function() ns.Ask(true) end)
-    win.askBtn:SetPoint("TOPLEFT", win, "TOPLEFT", R - 4, -448)
+    win.askBtn:SetPoint("TOPLEFT", guildBox, "BOTTOMLEFT", 0, -8)
     if win.askBtn.SetMotionScriptsWhileDisabled then win.askBtn:SetMotionScriptsWhileDisabled(true) end
     Tip(win.askBtn, function(t)
         t:AddLine("Ask the guild for lists")
         t:AddLine("Guildmates online with Supply Line and sharing turned on send you their lists (within a minute). Lists are kept between sessions for 3 weeks.", 1, 1, 1, true)
     end)
     win.guildStatus = Text(win, "GameFontHighlightSmall")
-    win.guildStatus:SetPoint("TOPLEFT", win, "TOPLEFT", R, -484)
+    win.guildStatus:SetPoint("TOPLEFT", win.askBtn, "BOTTOMLEFT", 4, -6)
     win.guildStatus:SetWidth(COL_W)
     win.guildStatus:SetWordWrap(true)
 
     local help = Text(win, "GameFontDisableSmall")
     help:SetPoint("BOTTOMLEFT", win, "BOTTOMLEFT", L, 20)
-    help:SetText("Alt-click any item to add it.  Shift-click a row to link it in chat.  /supply add <item> <count>")
+    help:SetText("Alt-click any item to add it.  Shift-click a row to link it in chat.  Drag rows to reorder.  Drag the corner to resize.")
+
+    -- Resize: drag the bottom-right corner. The size is remembered.
+    win:SetResizable(true)
+    if win.SetResizeBounds then win:SetResizeBounds(MIN_W, MIN_H, MAX_W, MAX_H)
+    elseif win.SetMinResize then win:SetMinResize(MIN_W, MIN_H) win:SetMaxResize(MAX_W, MAX_H) end
+    local grip = CreateFrame("Button", nil, win)
+    grip:SetSize(16, 16)
+    grip:SetPoint("BOTTOMRIGHT", win, "BOTTOMRIGHT", -10, 10)
+    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    grip:SetScript("OnMouseDown", function(_, button)
+        if button == "LeftButton" then win:StartSizing("BOTTOMRIGHT") end
+    end)
+    grip:SetScript("OnMouseUp", function()
+        win:StopMovingOrSizing()
+        local w, h = win:GetSize()
+        ns.db.window = { w = math.floor(w + 0.5), h = math.floor(h + 0.5) }
+    end)
+    Tip(grip, function(t) t:AddLine("Drag to resize") end)
+    win:SetScript("OnSizeChanged", Layout)
 
     win:SetScript("OnShow", ns.Refresh)
+    Layout()
 end
 
 function ns.Toggle(show)

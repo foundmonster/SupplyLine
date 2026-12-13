@@ -152,7 +152,10 @@ function ns.Add(id, count)
     if e then
         if count then e.count = count end
     else
-        ns.char.items[id] = { count = count or 0, share = true, added = time() }
+        -- New items go to the bottom of the list.
+        local last = 0
+        for _, other in pairs(ns.char.items) do last = math.max(last, other.order or 0) end
+        ns.char.items[id] = { count = count or 0, share = true, added = time(), order = last + 1 }
     end
     ns.dirty = true
     ns.ItemInfo(id)
@@ -163,6 +166,15 @@ end
 function ns.Remove(id)
     ns.char.items[id] = nil
     ns.dirty = true
+    Changed()
+end
+
+-- The order of my list, as dragged in the window. Only for this character's view: not shared.
+function ns.SetOrder(ids)
+    for i, id in ipairs(ids) do
+        local e = ns.char.items[id]
+        if e then e.order = i end
+    end
     Changed()
 end
 
